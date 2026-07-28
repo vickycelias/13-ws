@@ -1,0 +1,29 @@
+{
+  "name": "Python 3 with API, S3, and Airflow",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11-bullseye",
+  "remoteUser": "vscode",
+  "features": {
+    "ghcr.io/devcontainers/features/aws-cli:1": {}
+  },
+  "settings": {
+    "terminal.integrated.shell.linux": "/bin/bash"
+  },
+  "postCreateCommand": "pip install --upgrade pip setuptools && pip install -r .devcontainer/requirements.txt && pip install 'apache-airflow==3.0.0' --constraint 'https://raw.githubusercontent.com/apache/airflow/constraints-3.0.0/constraints-3.11.txt'",
+  "customizations": {
+    "codespaces": {
+      "openFiles": []
+    },
+    "vscode": {
+      "extensions": [
+        "ms-toolsai.jupyter",
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "donjayamanne.python-extension-pack",
+        "streetsidesoftware.code-spell-checker",
+        "george-alisson.html-preview-vscode",
+        "ms-toolsai.datawrangler",
+        "ritwickdey.liveserver"
+      ]
+    }
+  }
+}

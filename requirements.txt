@@ -1,0 +1,24 @@
+# 🛠️ Core Python Libraries for Data Handling
+pandas==2.2.3
+pyarrow==20.0.0
+duckdb
+
+# 📊 Data Visualisation
+matplotlib==3.10.1
+seaborn==0.13.2
+folium
+
+# 🔌 Environment & Configuration
+python-dotenv==1.1.0
+notebook==7.4.2
+ipykernel
+
+# 🌐 Networking & HTTP Requests
+requests==2.32.3
+
+# ☁️ Cloud SDKs & Connectors
+boto3==1.38.11
+
+# 🗄️ Databases & ORMs
+SQLAlchemy==1.4.54
+psycopg2-binary==2.9.10
