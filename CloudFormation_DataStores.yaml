@@ -1,0 +1,363 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  API Integration Workshop with Airflow
+  
+  This template deploys the AWS infrastructure required for a data engineering workshop
+  focused on API integration using Apache Airflow.
+  
+  Architecture Overview:
+  - Storage Layer:
+    * S3-based data lake with partitioning capability
+    * RDS PostgreSQL for relational data storage
+  
+  - Access Layer:
+    * IAM roles for Airflow to access AWS resources
+    * Security groups for RDS access
+  
+  Security Note: This template uses workshop-appropriate security settings.
+  Production deployments should implement additional security measures.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: workshop
+    Description: Environment name - used for resource tagging
+    AllowedValues:
+      - dev
+      - test
+      - workshop
+      - prod
+    ConstraintDescription: Must be one of - dev, test, workshop, prod
+
+  ProjectName:
+    Type: String
+    Default: api-integration
+    Description: Project name - used for resource naming and tagging
+    AllowedPattern: ^[a-zA-Z0-9\-]+$
+    ConstraintDescription: Only alphanumeric characters and hyphens allowed
+
+  DBInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    Description: Database instance class
+    AllowedValues:
+      - db.t3.micro
+      - db.t3.small
+      - db.t3.medium
+    ConstraintDescription: Must be a valid RDS instance type.
+
+Resources:
+  #############################################
+  # Network Resources (Auto-created)
+  #############################################
+  
+  PrimaryVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-vpc-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-igw-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref PrimaryVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PrimaryVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-public-subnet-1-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Network
+          Value: Public
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PrimaryVPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-public-subnet-2-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Network
+          Value: Public
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref PrimaryVPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-public-rt-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Network
+          Value: Public
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  Subnet1RouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref RouteTable
+
+  Subnet2RouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref RouteTable
+
+  #############################################
+  # Storage Layer
+  #############################################
+  
+  #####################
+  # Data Lake Bucket  #
+  #####################
+  
+  DataLakeBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub ${ProjectName}-data-lake-${Environment}-${AWS::AccountId}
+      VersioningConfiguration:
+        Status: Enabled
+      
+      # Enable server-side encryption by default
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      
+      # Block all public access for security
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-data-lake-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: Workshop Data Storage
+
+  DataLakeBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataLakeBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyUnencryptedObjectUploads
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:PutObject'
+            Resource: !Sub ${DataLakeBucket.Arn}/*
+            Condition:
+              StringNotEquals:
+                's3:x-amz-server-side-encryption': 'AES256'
+          - Sid: DenyInsecureConnections
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: !Sub ${DataLakeBucket.Arn}/*
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
+  #############################################
+  # Database Layer 
+  #############################################
+
+  # Security Group For RDS
+  SQLAccessSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for PostgreSQL access
+      VpcId: !Ref PrimaryVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          CidrIp: 0.0.0.0/0  # Would be more restrictive in production
+          Description: Allow PostgreSQL access for workshop purposes
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-postgres-sg-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # RDS PostgreSQL Instance
+  RDSDBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnet group for PostgreSQL database
+      SubnetIds:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-postgres-subnet-group-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+
+  PostgresDB:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBName: workshopdb
+      AllocatedStorage: 20
+      DBInstanceClass: !Ref DBInstanceClass
+      Engine: postgres
+      # Removed the specific EngineVersion to use the default
+      MasterUsername: corndeladmin
+      MasterUserPassword: Password01
+      MultiAZ: false
+      PubliclyAccessible: true  # Allow direct access for workshop - would be false in production
+      DBSubnetGroupName: !Ref RDSDBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref SQLAccessSecurityGroup
+      StorageType: gp2
+      BackupRetentionPeriod: 0  # No backups needed for workshop
+      DeletionProtection: false
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-postgres-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+
+  #############################################
+  # Access Management - IAM Roles
+  #############################################
+  
+  AirflowWorkshopRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ProjectName}-airflow-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
+      Policies:
+        - PolicyName: AirflowS3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:ListBucket
+                  - s3:DeleteObject
+                Resource:
+                  - !Sub arn:aws:s3:::${DataLakeBucket}
+                  - !Sub arn:aws:s3:::${DataLakeBucket}/*
+              - Effect: Allow
+                Action:
+                  - s3:ListAllMyBuckets
+                Resource: '*'
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-airflow-role-${Environment}
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+
+Outputs:
+  DataLakeBucketName:
+    Description: Name of the S3 data lake bucket
+    Value: !Ref DataLakeBucket
+    Export:
+      Name: !Sub ${AWS::StackName}-DataLakeBucketName
+
+  DataLakeBucketURL:
+    Description: URL to access the data lake bucket in AWS Console
+    Value: !Sub https://s3.console.aws.amazon.com/s3/buckets/${DataLakeBucket}?region=${AWS::Region}
+
+  PostgreSQLEndpoint:
+    Description: Endpoint for PostgreSQL database
+    Value: !GetAtt PostgresDB.Endpoint.Address
+    Export:
+      Name: !Sub ${AWS::StackName}-PostgreSQLEndpoint
+
+  PostgreSQLPort:
+    Description: Port for PostgreSQL database
+    Value: !GetAtt PostgresDB.Endpoint.Port
+    Export:
+      Name: !Sub ${AWS::StackName}-PostgreSQLPort
+
+  PostgreSQLUsername:
+    Description: Username for PostgreSQL database
+    Value: corndeladmin
+    Export:
+      Name: !Sub ${AWS::StackName}-PostgreSQLUsername
+
+  PostgreSQLPassword:
+    Description: Password for PostgreSQL database
+    Value: Password01
+    Export:
+      Name: !Sub ${AWS::StackName}-PostgreSQLPassword
+
+  PostgreSQLDatabase:
+    Description: Database name for PostgreSQL
+    Value: workshopdb
+    Export:
+      Name: !Sub ${AWS::StackName}-PostgreSQLDatabase
+
+  AirflowRoleARN:
+    Description: ARN of the IAM role for Airflow
+    Value: !GetAtt AirflowWorkshopRole.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-AirflowRoleARN

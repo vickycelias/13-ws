@@ -1,0 +1,10 @@
+# Ignore Python bytecode cache directories
+__pycache__/
+
+# Ignore all .log files
+*.log
+
+# Ignore airflow components
+airflow.cfg
+airflow.db
+/airflow/logs
